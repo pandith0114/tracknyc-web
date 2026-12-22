@@ -12,12 +12,24 @@ export interface CarPose {
   bearing: number;
   /** 0 for the lead car. */
   index: number;
+  /** Height above the ground, metres. */
+  z?: number;
+  /** Drawing level, see TrackShape. */
+  level?: number;
 }
 
-/** Visual (exaggerated) car dimensions in metres. */
-export const CAR_LENGTH_M = 34;
-export const CAR_GAP_M = 3;
+/** Car dimensions in metres, so a train is about as long as a platform. */
+export const CAR_LENGTH_M = 17;
+export const CAR_GAP_M = 1;
 export const CARS_PER_TRAIN = 8;
+
+const CARS_BY_ROUTE: Record<string, number> = {
+  '1': 10, '2': 10, '3': 10, '4': 10, '5': 10, '6': 10, '6X': 10, '7': 11, '7X': 11,
+  G: 5, GS: 4, FS: 2, H: 4, SI: 4,
+};
+
+/** Train length in cars, by route. */
+export const carsFor = (routeId: string | undefined) => CARS_BY_ROUTE[routeId ?? ''] ?? CARS_PER_TRAIN;
 
 const LAT0 = 40.73;
 const M_PER_DEG_LAT = 110_540;
@@ -35,6 +47,10 @@ export interface Polyline {
   xy: [number, number][];
   /** cum[i] = metres from the start to vertex i. */
   cum: number[];
+  /** Per vertex: lane to the right of travel, height, drawing level. */
+  lane?: number[];
+  z?: number[];
+  level?: number[];
 }
 
 export interface TrackIndex {
@@ -45,7 +61,7 @@ export function buildTrackIndex(lines: FeatureCollection): TrackIndex {
   const byRoute = new Map<string, Polyline[]>();
   for (const f of lines.features) {
     if (f.geometry.type !== 'LineString') continue;
-    const props = f.properties as { system?: string; routeId?: string } | null;
+    const props = f.properties as (Pick<Polyline, 'lane' | 'z' | 'level'> & { system?: string; routeId?: string }) | null;
     const key = `${props?.system ?? ''}:${props?.routeId ?? ''}`;
     const xy = f.geometry.coordinates.map(([lon, lat]) => toXY(lon, lat));
     const cum = [0];
@@ -53,7 +69,7 @@ export function buildTrackIndex(lines: FeatureCollection): TrackIndex {
       cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
     }
     const list = byRoute.get(key) ?? [];
-    list.push({ xy, cum });
+    list.push({ xy, cum, lane: props?.lane, z: props?.z, level: props?.level });
     byRoute.set(key, list);
   }
   return { byRoute };
@@ -88,7 +104,7 @@ function snap(lines: Polyline[], x: number, y: number): Snap | null {
 }
 
 /** Point and heading at distance `s` along the line, clamped to its ends. */
-export function pointAt(line: Polyline, s: number): { x: number; y: number; bearing: number } {
+export function pointAt(line: Polyline, s: number): { x: number; y: number; bearing: number; i: number; t: number } {
   const total = line.cum[line.cum.length - 1];
   const c = Math.max(0, Math.min(total, s));
   // Binary search: this runs for every car on screen, every frame.
@@ -102,8 +118,41 @@ export function pointAt(line: Polyline, s: number): { x: number; y: number; bear
   const [ax, ay] = line.xy[lo - 1];
   const [bx, by] = line.xy[lo];
   const segLen = line.cum[lo] - line.cum[lo - 1] || 1;
-  const t = (c - line.cum[lo - 1]) / segLen;
-  return { x: ax + (bx - ax) * t, y: ay + (by - ay) * t, bearing: compassBearing(bx - ax, by - ay) };
+  const t = Math.max(0, Math.min(1, (c - line.cum[lo - 1]) / segLen));
+  return { x: ax + (bx - ax) * t, y: ay + (by - ay) * t, bearing: compassBearing(bx - ax, by - ay), i: lo, t };
+}
+
+export interface TrackPoint {
+  position: [number, number];
+  bearing: number;
+  z: number;
+  level: number;
+}
+
+/**
+ * Where a train at distance `s`, travelling in direction `dir`, is drawn: beside the centreline in
+ * its lane, to the right of travel, at the track's height. `spacing` is metres between lanes.
+ */
+export function trackPoint(line: Polyline, s: number, dir: 1 | -1, spacing: number): TrackPoint {
+  const p = pointAt(line, s);
+  // Past either end the track carries straight on, so trains at a terminal can stand nose to tail.
+  const over = s - Math.max(0, Math.min(line.cum[line.cum.length - 1], s));
+  if (over !== 0) {
+    const along = (p.bearing * Math.PI) / 180;
+    p.x += Math.sin(along) * over;
+    p.y += Math.cos(along) * over;
+  }
+  const bearing = dir === 1 ? p.bearing : (p.bearing + 180) % 360;
+  const mix = (v: number[] | undefined, fallback: number) =>
+    v ? v[p.i - 1] + (v[p.i] - v[p.i - 1]) * p.t : fallback;
+  const shift = mix(line.lane, 0) * spacing;
+  const heading = (bearing * Math.PI) / 180;
+  return {
+    position: toLonLat(p.x + Math.cos(heading) * shift, p.y - Math.sin(heading) * shift),
+    bearing,
+    z: mix(line.z, 0),
+    level: line.level?.[p.t < 0.5 ? p.i - 1 : p.i] ?? 0,
+  };
 }
 
 /** Nearest point on one line: metres along it, and how far off the line (x, y) is. */
@@ -119,17 +168,15 @@ export function carsAlong(
   dir: 1 | -1,
   head: [number, number],
   carCount = CARS_PER_TRAIN,
+  spacing = 0,
+  lengthScale = 1,
 ): CarPose[] {
-  const pitch = CAR_LENGTH_M + CAR_GAP_M;
+  const pitch = (CAR_LENGTH_M + CAR_GAP_M) * lengthScale;
   const poses: CarPose[] = [];
   for (let i = 0; i < carCount; i++) {
     // Centre of car i, i car-lengths behind the head.
-    const p = pointAt(line, s - dir * i * pitch);
-    poses.push({
-      position: i === 0 ? head : toLonLat(p.x, p.y),
-      bearing: dir === 1 ? p.bearing : (p.bearing + 180) % 360,
-      index: i,
-    });
+    const p = trackPoint(line, s - dir * i * pitch, dir, spacing);
+    poses.push({ position: i === 0 ? head : p.position, bearing: p.bearing, index: i, z: p.z, level: p.level });
   }
   return poses;
 }

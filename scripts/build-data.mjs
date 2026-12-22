@@ -1,7 +1,11 @@
 // Downloads the MTA static timetables and packs what the browser needs into public/data/.
 // Browsers cannot fetch these zips themselves (no CORS headers), so this runs at build time.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { strFromU8, unzipSync } from 'fflate';
+import { buildTracks } from './build-tracks.mjs';
+
+// Station complexes and structure types (elevated, subway, …), which GTFS does not carry.
+const STATIONS = 'https://data.ny.gov/resource/39hk-dx4f.json?$limit=2000';
 
 const SYSTEMS = {
   subway: 'https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip',
@@ -92,13 +96,30 @@ function pack(system, files) {
   };
 }
 
+async function stationFacts() {
+  const res = await fetch(STATIONS);
+  if (!res.ok) throw new Error(`${STATIONS}: HTTP ${res.status}`);
+  const rows = await res.json();
+  if (rows.length < 400) throw new Error(`station list: only ${rows.length} rows`);
+  return Object.fromEntries(rows.map((r) => [r.gtfs_stop_id,
+    { structure: r.structure.toLowerCase(), division: r.division, complex: r.complex_id }]));
+}
+
 mkdirSync(new URL('../public/data/', import.meta.url), { recursive: true });
+const write = (name, value) => {
+  const json = JSON.stringify(value);
+  writeFileSync(new URL(`../public/data/${name}.json`, import.meta.url), json);
+  return `${(json.length / 1e6).toFixed(1)} MB`;
+};
+const facts = { subway: await stationFacts() };
+const overrides = { subway: JSON.parse(readFileSync(new URL('./overrides.json', import.meta.url), 'utf8')) };
 for (const [system, url] of Object.entries(SYSTEMS)) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const data = pack(system, unzipSync(new Uint8Array(await res.arrayBuffer())));
   if (data.trips.length === 0 || data.stops.length === 0) throw new Error(`${system}: empty timetable`);
-  const json = JSON.stringify(data);
-  writeFileSync(new URL(`../public/data/${system}.json`, import.meta.url), json);
-  console.log(`${system}: ${data.trips.length} trips, ${data.patterns.length} patterns, ${(json.length / 1e6).toFixed(1)} MB`);
+  console.log(`${system}: ${data.trips.length} trips, ${data.patterns.length} patterns, ${write(system, data)}`);
+  const tracks = buildTracks(data, facts[system] ?? {}, overrides[system]);
+  console.log(`${system}: ${tracks.ribbons.length} track ribbons, ${tracks.complexes.length} stations, `
+    + `${tracks.crossings.length} crossings, ${write(`${system}-tracks`, tracks)}`);
 }

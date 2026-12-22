@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FeatureCollection } from 'geojson';
-import { buildTrackIndex, CAR_GAP_M, CAR_LENGTH_M, compassBearing, placeCars } from './cars';
+import { buildTrackIndex, CAR_GAP_M, trackPoint, toXY, CAR_LENGTH_M, compassBearing, placeCars } from './cars';
 
 // An L-shaped line: east along lat 40.73 for ~1 km, then north.
 const lines: FeatureCollection = {
@@ -42,14 +42,22 @@ describe('placeCars', () => {
 
   it('bends around the corner', () => {
     // Head just past the corner, heading north: the rear cars are still on the eastbound leg.
-    const cars = placeCars(index, 'subway:X', [-73.9883, 40.7305], 0, 4);
+    const cars = placeCars(index, 'subway:X', [-73.9883, 40.7305], 0, 5);
     expect(cars[0].bearing).toBeCloseTo(0, 0);
-    expect(cars[3].bearing).toBeCloseTo(90, 0);
+    expect(cars[4].bearing).toBeCloseTo(90, 0);
   });
 
   it('falls back to one car without geometry or when far from the track', () => {
     expect(placeCars(index, 'subway:NOPE', [-74, 40.73], 0)).toHaveLength(1);
     expect(placeCars(index, 'subway:X', [-73.9, 40.8], 0)).toHaveLength(1);
     expect(placeCars(null, 'subway:X', [-74, 40.73], 0)).toHaveLength(1);
+  });
+});
+
+describe('trackPoint', () => {
+  it('carries straight on past the end of the line, so cars at a terminal do not pile up', () => {
+    const line = buildTrackIndex(lines).byRoute.get('subway:X')![0];
+    const [x] = toXY(...trackPoint(line, -100, 1, 0).position);
+    expect(x - line.xy[0][0]).toBeCloseTo(-100, 0);
   });
 });

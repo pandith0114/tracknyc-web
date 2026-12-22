@@ -3,6 +3,7 @@
  * recomputes train positions every few seconds.
  */
 import type { FeedHealth, TrainState } from '../shared/types';
+import type { SystemTracks } from '../track/types';
 import { decodeFeed, type Feed } from './decode';
 import { Network, type NetworkData } from './network';
 import { computeTrains, matcherFor } from './position';
@@ -38,7 +39,10 @@ async function loadSystem(config: (typeof SYSTEMS)[number]): Promise<SystemInfo>
   const res = await fetch(`${import.meta.env.BASE_URL}data/${config.id}.json`);
   if (!res.ok) throw new Error(`${config.id} timetable: HTTP ${res.status}`);
   const net = new Network((await res.json()) as NetworkData);
-  return { net, match: matcherFor(net, config.nyct), displayName: config.displayName, attribution: config.attribution };
+  const trackRes = await fetch(`${import.meta.env.BASE_URL}data/${config.id}-tracks.json`);
+  if (!trackRes.ok) throw new Error(`${config.id} tracks: HTTP ${trackRes.status}`);
+  const tracks = (await trackRes.json()) as SystemTracks;
+  return { net, tracks, match: matcherFor(net, config.nyct), displayName: config.displayName, attribution: config.attribution };
 }
 
 function health(now: number): FeedHealth[] {

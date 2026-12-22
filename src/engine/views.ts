@@ -3,10 +3,11 @@ import type { DepartureBoard, NearbyStation, RouteView, SystemView, TrainDetail,
 import type { Feed, TripUpdate } from './decode';
 import { distance, type Polyline } from './geo';
 import type { Network } from './network';
+import type { SystemTracks } from '../track/types';
 import { delaySeconds, type Matcher } from './position';
 import { localDate } from './time';
 
-export interface SystemInfo { net: Network; match: Matcher; displayName: string; attribution: string }
+export interface SystemInfo { net: Network; match: Matcher; displayName: string; attribution: string; tracks?: SystemTracks }
 export interface LoadedFeed { feedId: string; system: string; feed: Feed }
 
 const BOARD_WINDOW_MS = 60 * 60_000;
@@ -37,7 +38,20 @@ export function systemViews(systems: SystemInfo[]): SystemView[] {
 }
 
 export function lines(systems: SystemInfo[]): FeatureCollection {
-  return collection(systems.flatMap(({ net }) => {
+  return collection(systems.flatMap(({ net, tracks }) => {
+    if (tracks) return Object.entries(tracks.shapes).map(([shapeId, shape]): Feature => {
+      const r = net.routes.get(shape.route);
+      const coordinates: [number, number][] = [];
+      for (let i = 0; i < shape.path.length; i += 2) coordinates.push([shape.path[i + 1], shape.path[i]]);
+      return {
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates },
+        properties: {
+          system: net.system, routeId: shape.route, route: r?.name ?? shape.route, color: `#${r?.color ?? '808183'}`,
+          shapeId, lane: shape.lane, z: shape.z, level: shape.level,
+        },
+      };
+    });
     const routeByShape = new Map<string, string>();
     for (const t of net.trips.values()) if (t.shapeId && !routeByShape.has(t.shapeId)) routeByShape.set(t.shapeId, t.routeId);
     const feature = (routeId: string, shapeId: string, line: Polyline): Feature => {
@@ -72,7 +86,9 @@ export function departureBoard(systems: SystemInfo[], feeds: LoadedFeed[], publi
   const station = info?.net.stationOf(stopId);
   if (!info || !station) return undefined;
   const { net, match } = info;
-  const platforms = new Set([station.id, ...net.platformsOf(station.id)]);
+  // One board for the whole complex: every member station's platforms.
+  const complex = info.tracks?.complexes.find((c) => c.stations.includes(station.id));
+  const platforms = new Set((complex?.stations ?? [station.id]).flatMap((id) => [id, ...net.platformsOf(id)]));
   const routesHere = new Set<string>();
   const departures: DepartureBoard['departures'] = [];
   for (const { feed, system: feedSystem } of feeds) {
@@ -109,7 +125,7 @@ export function departureBoard(systems: SystemInfo[], feeds: LoadedFeed[], publi
   }
   departures.sort((a, b) => a.arrival.localeCompare(b.arrival));
   return {
-    stationId: `${system}:${station.id}`, name: station.name, system, routes: [...routesHere].sort(),
+    stationId: `${system}:${station.id}`, name: complex?.name ?? station.name, system, routes: [...routesHere].sort(),
     generatedAt: new Date(now).toISOString(), departures: departures.slice(0, BOARD_LIMIT),
   };
 }

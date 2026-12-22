@@ -274,3 +274,15 @@ button, label, summary, .clickable { touch-action: manipulation; -webkit-tap-hig
   .panel.collapsed .panel-body { max-height: none; overflow: auto; }
   .grab { display: none; }
 }
+
+/* Station complex labels on the map. */
+.station-label { z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0; border: 0;
+  background: none; cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; color: #fff; line-height: 1.2;
+  text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 2px #000; }
+.station-bullets { display: flex; gap: 1px; }
+.station-bullets i { display: inline-flex; align-items: center; justify-content: center; min-width: 14px; height: 14px;
+  border-radius: 7px; font-size: 9px; font-style: normal; text-shadow: none; }
+.station-bullets i:empty { min-width: 8px; width: 8px; height: 8px; }
+.view-3d .station-label { color: #1b2129; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 2px #fff; }
+/* Keeps the labels' stacking inside the map, under the panels. */
+.map { isolation: isolate; }

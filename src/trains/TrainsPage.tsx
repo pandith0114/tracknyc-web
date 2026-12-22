@@ -2,19 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Map as MlMap } from 'maplibre-gl';
 import { MapShell, type MapHandles } from '../shared/MapShell';
 import { focusBounds, isFocused, toggleRoute, toggleSystem, type Focus } from '../shared/focus';
-import { setBasemap, setStaticLayers, setTrackLook, setView3D } from '../shared/staticLayers';
+import { setBasemap, setView3D } from '../shared/staticLayers';
+import { byLevel, crossingLayers, crossingTooltip, platformLayer, ribbonLayers, type TrackStyle } from '../track/layers';
+import { addStationLabels } from '../track/labels';
+import { carScale, dotPx, laneSpacing } from '../track/spacing';
+import type { SystemTracks } from '../track/types';
+import { queueTrains } from './queue';
 import type { FeatureCollection } from 'geojson';
 import { FeedHealthBadge } from '../shared/FeedHealthBadge';
 import { StaleBanner } from '../shared/StaleBanner';
 import { DISCLAIMER, Filters } from '../shared/Filters';
-import { isTouch, layoutFor, panelPadding, TOUCH_SLOP_PX, type Padding } from '../shared/phone';
+import { isTouch, layoutFor, panelPadding, type Padding } from '../shared/phone';
 import { api } from '../shared/api';
 import { useNow, usePolling } from '../shared/usePolling';
 import { useTrainStream } from '../shared/useTrainStream';
 import type { FeedsHealthResponse, RouteView, SystemView, TrainState } from '../shared/types';
 import { freshnessOpacity, routeKey, dimmedTrainsLayer, trainLayers, trainLayers3D, uncertaintyLayer, type ColorMode, type DrawnCar, type DrawnTrain, type ViewMode } from './layers';
 import { reconcile, sample, type Animated } from './interpolate';
-import { buildTrackIndex, carsAlong, placeCars, type TrackIndex } from './cars';
+import { buildTrackIndex, CAR_GAP_M, CAR_LENGTH_M, carsAlong, carsFor, placeCars, type TrackIndex } from './cars';
 import { pose as drivenPose, step, stretch, update, type Driver, type StopIndex } from './drive';
 import { chase, FOLLOW_ENTER_MS, FOLLOW_EXIT_MS, FOLLOW_PITCH, FOLLOW_SIDE_OFFSET_DEG, FOLLOW_ZOOM } from './follow';
 import { TrainPanel } from './TrainPanel';
@@ -26,6 +31,13 @@ import { StationPanel } from './StationPanel';
 
 const HEALTH_POLL_MS = 20_000;
 const ACCURACY_POLL_MS = 60_000;
+/** Further out than this a car is under a pixel, so two stand in for the whole train. */
+const ALL_CARS_ZOOM = 13;
+/** From this zoom cars are big enough to see them pass under a higher track. */
+const LAYERED_CARS_ZOOM = 15;
+/** From this zoom, trains in the same lane are drawn nose to tail instead of on top of each other. */
+const QUEUE_ZOOM = 14;
+const DEBUG_CROSSINGS = new URLSearchParams(window.location.search).get('debug') === 'crossings';
 
 function initialSound(): boolean {
   try {
@@ -93,6 +105,10 @@ export function TrainsPage() {
   const staticData = useRef<{ lines: FeatureCollection; stations: FeatureCollection } | null>(null);
   const trackIndex = useRef<TrackIndex | null>(null);
   const stopIndex = useRef<StopIndex>(new Map());
+  const [tracks, setTracks] = useState<(SystemTracks & { system: string })[]>([]);
+  const trackLevels = useRef<{ view3d: boolean; data: unknown; levels: ReturnType<typeof byLevel> } | null>(null);
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
   const drivers = useRef<Map<string, Driver>>(new Map());
   const undriveable = useRef(new WeakSet<TrainState>());
   const lightBasemap = useRef(false);
@@ -149,16 +165,13 @@ export function TrainsPage() {
   const lookQueue = useRef<Promise<void>>(Promise.resolve());
   const applyLookNow = useCallback(async () => {
     const h = stateRef.current.handles;
-    const data = staticData.current;
-    if (!h || !data) return;
+    if (!h || !staticData.current) return;
     const want3D = stateRef.current.effective3D;
     if (lightBasemap.current !== want3D) {
       if (await setBasemap(h.map, want3D)) lightBasemap.current = want3D;
       // The mode changed during the download; the call queued for that change finishes the job.
       if (stateRef.current.effective3D !== want3D) return;
     }
-    setStaticLayers(h.map, data.lines, data.stations);
-    setTrackLook(h.map, want3D && lightBasemap.current, stateRef.current.focus);
     setView3D(h.map, want3D, false);
   }, []);
   const applyLook = useCallback(() => {
@@ -166,7 +179,7 @@ export function TrainsPage() {
     return lookQueue.current;
   }, [applyLookNow]);
 
-  // Static layers: lines and stations, plus click handling for the departure board.
+  // Track geometry and stations: what trains drive along and what is drawn under them.
   useEffect(() => {
     if (!handles) return;
     const ctrl = new AbortController();
@@ -180,27 +193,7 @@ export function TrainsPage() {
         );
         setStaticReady(true);
         void applyLook();
-        handles.map.on('click', (e) => {
-          if (!handles.map.getLayer('stations')) return;
-          const { x, y } = e.point;
-          const slop = isTouch() ? TOUCH_SLOP_PX : 0;
-          // A fingertip covers trains and stations alike; trains are drawn on top, so they win.
-          if (slop && handles.overlay.pickObject({ x, y, radius: slop })) return;
-          const hits = handles.map.queryRenderedFeatures([[x - slop, y - slop], [x + slop, y + slop]], { layers: ['stations'] });
-          const distance = (f: (typeof hits)[number]) => {
-            if (f.geometry.type !== 'Point') return Infinity;
-            const p = handles.map.project(f.geometry.coordinates as [number, number]);
-            return Math.hypot(p.x - x, p.y - y);
-          };
-          const id = hits.sort((a, b) => distance(a) - distance(b))[0]?.properties?.id as string | undefined;
-          if (id) setSelection({ kind: 'station', id });
-        });
-        handles.map.on('mouseenter', 'stations', () => {
-          handles.map.getCanvas().style.cursor = 'pointer';
-        });
-        handles.map.on('mouseleave', 'stations', () => {
-          handles.map.getCanvas().style.cursor = '';
-        });
+        return api.tracks().then(setTracks);
       })
       .catch(() => undefined);
     return () => ctrl.abort();
@@ -215,9 +208,14 @@ export function TrainsPage() {
   const routesRef = useRef(routes);
   routesRef.current = routes;
 
+  const selectStation = useCallback((id: string) => setSelection({ kind: 'station', id }), []);
   useEffect(() => {
     if (!handles) return;
-    setTrackLook(handles.map, stateRef.current.effective3D && lightBasemap.current, focus);
+    return addStationLabels(handles.map, tracks, routes, focus, selectStation);
+  }, [handles, tracks, routes, focus, selectStation]);
+
+  useEffect(() => {
+    if (!handles) return;
     const bounds = staticData.current && focusBounds(staticData.current.lines, focus);
     if (!bounds) return;
     const layout = layoutOf(handles.map);
@@ -251,6 +249,9 @@ export function TrainsPage() {
       const b = handles.map.getBounds();
       const pad = 0.006; // ~500 m: a whole train plus its lights
       const west = b.getWest() - pad, east = b.getEast() + pad, south = b.getSouth() - pad, north = b.getNorth() + pad;
+      const zoom = handles.map.getZoom();
+      const spacing = laneSpacing(zoom, is3D);
+      const scale = carScale(spacing);
       const keep = following.current?.id ?? (sel?.kind === 'train' ? sel.id : null);
       const drawn: DrawnTrain[] = [];
       const dimmed: DrawnTrain[] = [];
@@ -269,21 +270,41 @@ export function TrainsPage() {
         }
         if (driver) step(driver, ts);
         // Trains without usable route geometry fall back to gliding between server positions.
-        const { position, bearing } = driver ? drivenPose(driver) : sample(a, ts);
+        const at = driver ? drivenPose(driver, spacing) : { ...sample(a, ts), z: 0 };
+        const { position, bearing } = at;
         const inView = position[0] >= west && position[0] <= east && position[1] >= south && position[1] <= north;
         if (!inView && id !== keep) continue;
         const target = id === keep || isFocused(focused, routeKey(t.system, t.routeId)) ? drawn : dimmed;
-        target.push({ state: t, position, bearing, opacity: freshnessOpacity(t) });
+        target.push({ state: t, position, bearing, z: is3D ? at.z : 0, opacity: freshnessOpacity(t) });
       }
       for (const id of drivers.current.keys()) {
         if (!trainsRef.current.has(id)) drivers.current.delete(id);
+      }
+      // Display-only back-off, so trains sharing a lane stand nose to tail.
+      const behind = new Map<string, number>();
+      if (zoom >= QUEUE_ZOOM) {
+        const queued = drawn.flatMap((train) => {
+          const driver = drivers.current.get(train.state.id);
+          return driver ? [{ id: train.state.id, position: train.position, bearing: train.bearing, train, driver }] : [];
+        });
+        const length = is3D
+          ? (q: (typeof queued)[number]) => carsFor(q.train.state.routeId) * (CAR_LENGTH_M + CAR_GAP_M) * scale.length
+          : () => spacing;
+        queueTrains(queued, length, spacing, (q, metres) => {
+          const total = (behind.get(q.id) ?? 0) + metres;
+          behind.set(q.id, total);
+          const p = drivenPose({ ...q.driver, s: q.driver.s - q.driver.dir * total }, spacing);
+          q.position = q.train.position = p.position;
+          q.bearing = q.train.bearing = p.bearing;
+          q.train.z = is3D ? p.z : 0;
+        });
       }
       const selId = sel?.kind === 'train' ? sel.id : null;
       const onPick = (t: TrainState | null) => {
         setSelection(t ? { kind: 'train', id: t.id } : null);
       };
       // Selected train: shade the track it could plausibly be on (typical error x speed).
-      let band: [number, number][] | null = null;
+      let band: [number, number, number][] | null = null;
       const chosen = selId ? trainsRef.current.get(selId) : undefined;
       const chosenDriver = selId ? drivers.current.get(selId) : undefined;
       // The selected train is heard at the speed it is drawn moving.
@@ -291,20 +312,53 @@ export function TrainsPage() {
       if (chosen && chosenDriver) {
         const lead = chosen.nextArrival ? (Date.parse(chosen.nextArrival) - ts) / 1000 : 60;
         const h = horizonNear(horizonsFor(accuracyRef.current, chosen.system, chosen.routeId).horizons, lead);
-        if (h) band = stretch(chosenDriver, Math.max(30, h.medianAbsSec * Math.max(5, chosen.speedMps)));
+        if (h) band = stretch(chosenDriver, Math.max(30, h.medianAbsSec * Math.max(5, chosen.speedMps)), spacing);
       }
+      // Tracks, lowest level first, so each one breaks whatever it crosses over.
+      let built = trackLevels.current;
+      if (!built || built.view3d !== is3D || built.data !== tracksRef.current) {
+        built = trackLevels.current = { view3d: is3D, data: tracksRef.current, levels: byLevel(tracksRef.current, is3D) };
+      }
+      const style: TrackStyle = { view3d: is3D, focus: focused, spacing, zoom: Math.round(zoom * 4) / 4 };
+      const track = (level: number, list: (typeof built.levels)[number][1]) => [
+        ...ribbonLayers(level, list, style),
+        platformLayer(level, tracksRef.current, style, selectStation),
+      ];
+      const debug = DEBUG_CROSSINGS ? crossingLayers(tracksRef.current) : [];
+      const tooltip = DEBUG_CROSSINGS ? crossingTooltip : undefined;
       if (is3D) {
-        const cars: DrawnCar[] = [];
+        const cars = new Map<number, DrawnCar[]>();
+        const TOP = 99;
         for (const train of drawn) {
           const key = routeKey(train.state.system, train.state.routeId);
           const driver = drivers.current.get(train.state.id);
+          const all = zoom >= ALL_CARS_ZOOM || train.state.id === selId;
+          const count = all ? carsFor(train.state.routeId) : 2;
           const poses = driver
-            ? carsAlong(driver.line, driver.s, driver.dir, train.position)
-            : placeCars(trackIndex.current, key, train.position, train.bearing);
-          for (const pose of poses) cars.push({ train, pose });
+            ? carsAlong(driver.line, driver.s - driver.dir * (behind.get(train.state.id) ?? 0), driver.dir,
+              train.position, count, spacing, all ? scale.length : scale.length * (carsFor(train.state.routeId) - 1))
+            : placeCars(trackIndex.current, key, train.position, train.bearing, count);
+          for (const pose of poses) {
+            // Zoomed out, every car goes in one set drawn over all the tracks: far fewer layers.
+            const level = zoom >= LAYERED_CARS_ZOOM ? pose.level ?? 0 : TOP;
+            if (!cars.has(level)) cars.set(level, []);
+            cars.get(level)!.push({ train, pose });
+          }
         }
+        // Each level draws its track, then its cars, so a higher track also covers cars below it.
+        const listed = new Map(built.levels);
+        const levels = [...new Set([...listed.keys(), ...cars.keys()])].sort((a, b) => a - b);
         handles.overlay.setProps({
-          layers: [dimmedTrainsLayer(dimmed, routesRef.current), uncertaintyLayer(band), ...trainLayers3D(cars, routesRef.current, mode, selId, onPick, onModelError)],
+          getTooltip: tooltip,
+          layers: [
+            ...levels.flatMap((level) => [
+              ...track(level, listed.get(level) ?? []),
+              ...(cars.has(level)
+                ? trainLayers3D(cars.get(level)!, routesRef.current, mode, selId, onPick, onModelError, scale, `-${level}`)
+                : []),
+            ]),
+            dimmedTrainsLayer(dimmed, routesRef.current), uncertaintyLayer(band), ...debug,
+          ],
         });
         const f = following.current;
         if (f?.riding) {
@@ -322,7 +376,12 @@ export function TrainsPage() {
         }
       } else {
         handles.overlay.setProps({
-          layers: [dimmedTrainsLayer(dimmed, routesRef.current), uncertaintyLayer(band), ...trainLayers(drawn, routesRef.current, mode, selId, onPick)],
+          getTooltip: tooltip,
+          layers: [
+            ...built.levels.flatMap(([level, list]) => track(level, list)),
+            dimmedTrainsLayer(dimmed, routesRef.current), uncertaintyLayer(band),
+            ...trainLayers(drawn, routesRef.current, mode, selId, onPick, dotPx(zoom)), ...debug,
+          ],
         });
       }
       frame = requestAnimationFrame(draw);
@@ -375,7 +434,7 @@ export function TrainsPage() {
     const a = animations.current.get(id);
     const driver = drivers.current.get(id);
     const center: [number, number] = driver
-      ? drivenPose(driver).position
+      ? drivenPose(driver, laneSpacing(FOLLOW_ZOOM, true)).position
       : a ? sample(a, Date.now()).position : [t.lon, t.lat];
     // Hand control to the per-frame chase only once the fly-in has finished.
     const ride = { id, riding: false, center, lastTs: performance.now() };
@@ -501,7 +560,7 @@ export function TrainsPage() {
   const selectedTrain = selection?.kind === 'train' ? stream.trains.get(selection.id) ?? null : null;
 
   return (
-    <div className="app">
+    <div className={effective3D ? 'app view-3d' : 'app'}>
       <header className="topbar">
         <h1>
           TrackNYC

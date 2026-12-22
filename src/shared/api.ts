@@ -4,6 +4,7 @@ import * as views from '../engine/views';
 import type {
   AccuracyResponse, DepartureBoard, FeedsHealthResponse, NearbyStation, SystemView, TrainDetail, TrainsResponse,
 } from './types';
+import type { SystemTracks } from '../track/types';
 
 /** The same calls the server version made over HTTP, answered in the page. */
 function found<T>(value: T | undefined, what: string): T {
@@ -12,6 +13,8 @@ function found<T>(value: T | undefined, what: string): T {
 }
 
 export const api = {
+  tracks: async (): Promise<(SystemTracks & { system: string })[]> =>
+    (await ready()).flatMap(({ net, tracks }) => (tracks ? [{ system: net.system, ...tracks }] : [])),
   // Prediction accuracy needs a history collected by a server, so there is none here.
   accuracy: async (_signal?: AbortSignal): Promise<AccuracyResponse> => ({ since: new Date().toISOString(), rows: [] }),
   systems: async (_signal?: AbortSignal): Promise<SystemView[]> => views.systemViews(await ready()),

@@ -4,6 +4,7 @@ import { GLTFLoader } from '@loaders.gl/gltf';
 import type { PickingInfo } from '@deck.gl/core';
 import type { RouteView, TrainState } from '../shared/types';
 import { CAR_LENGTH_M, type CarPose } from './cars';
+import { PAINT_ORDER } from '../track/layers';
 import { delayClass, hexToRgb } from '../shared/format';
 
 export type ColorMode = 'line' | 'delay';
@@ -29,6 +30,8 @@ export interface DrawnTrain {
   position: [number, number];
   bearing: number;
   opacity: number; // 0..1, used for stale fade-out
+  /** Height of the track under it, metres (3D). */
+  z?: number;
 }
 
 const DELAY_RGB: Record<string, [number, number, number]> = {
@@ -61,6 +64,8 @@ export function trainLayers(
   colorMode: ColorMode,
   selectedId: string | null,
   onClick: (t: TrainState | null) => void,
+  /** Diameter of a train's dot in pixels; shrinks zoomed out so lanes stay apart. */
+  dot = 16,
 ) {
   const fill = (d: DrawnTrain): [number, number, number, number] => {
     const a = Math.round(255 * d.opacity);
@@ -83,34 +88,38 @@ export function trainLayers(
   };
   return [
     new IconLayer<DrawnTrain>({
+      parameters: PAINT_ORDER,
       id: 'train-arrows',
       data: trains,
       getPosition: (d) => d.position,
       getIcon: () => ({ url: ARROW_SVG, width: 64, height: 64, anchorY: 32, mask: true }),
-      getSize: 34,
+      getSize: dot * 2.1,
       sizeUnits: 'pixels',
       getAngle: (d) => -d.bearing,
       getColor: fill,
       updateTriggers: { getColor: [colorMode] },
     }),
     new ScatterplotLayer<DrawnTrain>({
+      parameters: PAINT_ORDER,
       id: 'trains',
       data: trains,
       pickable: true,
       getPosition: (d) => d.position,
-      getRadius: (d) => (d.state.id === selectedId ? 10 : 8),
+      getRadius: (d) => (d.state.id === selectedId ? dot / 2 + 2 : dot / 2),
       radiusUnits: 'pixels',
       stroked: true,
       lineWidthUnits: 'pixels',
-      getLineWidth: (d) => (d.state.id === selectedId ? 3 : 2),
+      getLineWidth: (d) => (d.state.id === selectedId ? 3 : dot < 10 ? 1 : 2),
       getFillColor: fill,
       getLineColor: outline,
       onClick: pick,
-      updateTriggers: { getFillColor: [colorMode], getLineColor: [colorMode, selectedId], getRadius: [selectedId] },
+      updateTriggers: { getFillColor: [colorMode], getLineColor: [colorMode, selectedId], getRadius: [selectedId, dot], getLineWidth: [selectedId, dot] },
     }),
     new TextLayer<DrawnTrain>({
+      parameters: PAINT_ORDER,
       id: 'train-labels',
-      data: trains,
+      // Too small to read below this.
+      data: dot >= 12 ? trains : [],
       getPosition: (d) => d.position,
       getText: (d) => (routes.get(routeKey(d.state.system, d.state.routeId))?.shortName ?? d.state.routeId ?? '').slice(0, 2),
       getSize: 11,
@@ -134,6 +143,9 @@ export interface DrawnCar {
   pose: CarPose;
 }
 
+/** How much cars are stretched so they stay readable when lanes are drawn wider than life. */
+export interface CarScale { length: number; width: number }
+
 /** [from, to, alpha]: a beam fades by being drawn in successively dimmer pieces. */
 const BEAM_STEPS = [[0, 18, 150], [18, 40, 90], [40, 70, 40]] as const;
 
@@ -150,6 +162,9 @@ export function trainLayers3D(
   selectedId: string | null,
   onClick: (t: TrainState | null) => void,
   onModelError: () => void,
+  scale: CarScale = { length: 1, width: 1 },
+  /** Keeps layer ids apart when cars are drawn one track level at a time. */
+  suffix = '',
 ) {
   const rgbOf = (d: DrawnTrain): [number, number, number] => {
     if (colorMode === 'delay') return DELAY_RGB[delayClass(d.state.delaySec)];
@@ -162,9 +177,11 @@ export function trainLayers3D(
   const common = {
     data: cars,
     pickable: true,
-    getPosition: (c: DrawnCar): [number, number, number] => [c.pose.position[0], c.pose.position[1], 0],
+    getPosition: (c: DrawnCar): [number, number, number] => [c.pose.position[0], c.pose.position[1], c.pose.z ?? 0],
     getOrientation: (c: DrawnCar) => trainOrientation(c.pose.bearing),
     sizeScale: CAR_LENGTH_M,
+    // Model axes: length along X, up Y, width Z.
+    getScale: [scale.length, scale.width, scale.width] as [number, number, number],
     sizeMinPixels: 0.5,
     _lighting: 'pbr' as const,
     loaders: [GLTFLoader],
@@ -187,14 +204,15 @@ export function trainLayers3D(
     if (!t || c.pose.index > t.pose.index) tails.set(c.train.state.id, c);
   }
   /** Trapezoid on the ground in front of one headlamp, between `from` and `to` metres ahead. */
-  const beam = (c: DrawnCar, side: 1 | -1, from: number, to: number): [number, number][] => {
+  const beam = (c: DrawnCar, side: 1 | -1, from: number, to: number): [number, number, number][] => {
     const b = (c.pose.bearing * Math.PI) / 180;
     const mPerLon = 111_320 * Math.cos((c.pose.position[1] * Math.PI) / 180);
-    const at = (along: number, across: number): [number, number] => [
+    const at = (along: number, across: number): [number, number, number] => [
       c.pose.position[0] + (Math.sin(b) * along + Math.cos(b) * across) / mPerLon,
       c.pose.position[1] + (Math.cos(b) * along - Math.sin(b) * across) / 110_540,
+      c.pose.z ?? 0,
     ];
-    const nose = CAR_LENGTH_M * 0.5;
+    const nose = CAR_LENGTH_M * 0.5 * scale.length;
     const centre = side * CAR_LENGTH_M * 0.05;
     const half = (d: number) => 0.5 + d * 0.06;
     return [at(nose + from, centre - half(from)), at(nose + to, centre - half(to)),
@@ -211,12 +229,14 @@ export function trainLayers3D(
   return [
     // A faint line-coloured glow under each train, then its headlamp beams.
     new PathLayer<DrawnCar[]>({
-      id: 'train-underglow',
+      parameters: PAINT_ORDER,
+      id: `train-underglow${suffix}`,
       data: chainList,
-      getPath: (a) => [...a].sort((x, y) => x.pose.index - y.pose.index).map((c) => c.pose.position),
+      getPath: (a) => [...a].sort((x, y) => x.pose.index - y.pose.index)
+        .map((c): [number, number, number] => [c.pose.position[0], c.pose.position[1], c.pose.z ?? 0]),
       getColor: (a) => [...rgbOf(a[0].train), Math.round(45 * a[0].train.opacity)],
       widthUnits: 'meters',
-      getWidth: 14,
+      getWidth: 4 * scale.width,
       capRounded: true,
       jointRounded: true,
     }),
@@ -224,7 +244,8 @@ export function trainLayers3D(
     ...BEAM_STEPS.map(
       ([from, to, alpha], i) =>
         new PolygonLayer<{ car: DrawnCar; side: 1 | -1 }>({
-          id: `train-beam-${i}`,
+          parameters: PAINT_ORDER,
+      id: `train-beam-${i}${suffix}`,
           data: heads.flatMap((car) => [{ car, side: -1 as const }, { car, side: 1 as const }]),
           getPolygon: (d) => beam(d.car, d.side, from, to),
           getFillColor: (d) => [255, 244, 205, Math.round(alpha * d.car.train.opacity)],
@@ -232,9 +253,10 @@ export function trainLayers3D(
         }),
     ),
     new ScatterplotLayer<DrawnCar>({
-      id: 'train-selection-ring',
+      parameters: PAINT_ORDER,
+      id: `train-selection-ring${suffix}`,
       data: sel ? [sel] : [],
-      getPosition: (c) => c.pose.position,
+      getPosition: (c) => [c.pose.position[0], c.pose.position[1], c.pose.z ?? 0],
       getRadius: CAR_LENGTH_M * (1.3 + 0.25 * pulse),
       radiusUnits: 'meters',
       filled: false,
@@ -246,11 +268,12 @@ export function trainLayers3D(
     }),
     // Cars are only a few pixels wide at city zoom; this transparent disc makes a train easy to click.
     new ScatterplotLayer<DrawnCar>({
-      id: 'train-pick-target',
+      parameters: PAINT_ORDER,
+      id: `train-pick-target${suffix}`,
       data: heads,
       pickable: true,
-      getPosition: (c) => c.pose.position,
-      getRadius: CAR_LENGTH_M * 2,
+      getPosition: (c) => [c.pose.position[0], c.pose.position[1], c.pose.z ?? 0],
+      getRadius: CAR_LENGTH_M,
       radiusUnits: 'meters',
       radiusMinPixels: 14,
       getFillColor: [0, 0, 0, 1],
@@ -266,7 +289,7 @@ export function trainLayers3D(
       ([name, url, data]) =>
         new ScenegraphLayer<DrawnCar>({
           ...common,
-          id: `train-cars-${name}`,
+          id: `train-cars-${name}${suffix}`,
           data,
           scenegraph: url,
           getColor: (c) => [...STEEL, Math.round(255 * c.train.opacity)],
@@ -274,15 +297,15 @@ export function trainLayers3D(
     ),
     new ScenegraphLayer<DrawnCar>({
       ...common,
-      id: 'train-cars-livery',
+      id: `train-cars-livery${suffix}`,
       scenegraph: CAR_LIVERY_URL,
       getColor: (c) => [...rgbOf(c.train), Math.round(255 * c.train.opacity)],
       updateTriggers: { getColor: [colorMode] },
     }),
     new TextLayer<DrawnCar>({
-      id: 'train-labels-3d',
+      id: `train-labels-3d${suffix}`,
       data: heads,
-      getPosition: (c) => [c.pose.position[0], c.pose.position[1], 45],
+      getPosition: (c) => [c.pose.position[0], c.pose.position[1], (c.pose.z ?? 0) + 14],
       getText: label,
       getSize: (c) => (c.train.state.id === selectedId ? 13 : 11),
       sizeUnits: 'pixels',
@@ -307,14 +330,15 @@ export function trainLayers3D(
 }
 
 /** The stretch of track where the selected train plausibly is, given measured prediction error. */
-export function uncertaintyLayer(path: [number, number][] | null) {
-  return new PathLayer<[number, number][]>({
+export function uncertaintyLayer(path: [number, number, number][] | null) {
+  return new PathLayer<[number, number, number][]>({
+    parameters: PAINT_ORDER,
     id: 'position-uncertainty',
     data: path ? [path] : [],
     getPath: (p) => p,
     getColor: [255, 190, 40, 110],
     widthUnits: 'meters',
-    getWidth: 40,
+    getWidth: 12,
     widthMinPixels: 6,
     capRounded: true,
     jointRounded: true,
@@ -325,6 +349,7 @@ export function uncertaintyLayer(path: [number, number][] | null) {
 export function dimmedTrainsLayer(trains: DrawnTrain[], routes: Map<string, RouteView>) {
   return new ScatterplotLayer<DrawnTrain>({
     id: 'trains-dimmed',
+    parameters: PAINT_ORDER,
     data: trains,
     getPosition: (d) => d.position,
     getRadius: 3,

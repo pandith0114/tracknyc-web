@@ -9,11 +9,25 @@ on GitHub Pages with no server.
 - The MTA's timetable downloads cannot be fetched from a browser, so `npm run data` packages them
   into the site. The deploy workflow refreshes them daily.
 
+## Tracks, lanes and crossings
+
+`npm run data` also builds the track layout (`scripts/build-tracks.mjs`):
+
+- Route shapes that share track are merged onto one centreline, striped with each line colour.
+- Trains keep to the right of their direction of travel; express trains use the inner lanes.
+- Station complexes and elevated or underground sections come from the MTA's
+  [Subway Stations](https://data.ny.gov/d/39hk-dx4f) list.
+- No feed says how deep a tunnel is. Where tunnels cross, the order is estimated from when each
+  division was built, and can be corrected in `scripts/overrides.json`, which also holds the East
+  River bridges. Add `?debug=crossings` to the address to see which line is drawn on top.
+
+Lane positions are this map's own layout, not surveyed track.
+
 ## Run it
 
 ```bash
 npm install
-npm run data     # download the timetables (once, then whenever they change)
+npm run data     # download the timetables and station list (once, then whenever they change)
 npm run dev      # http://localhost:5173
 npm test
 ```

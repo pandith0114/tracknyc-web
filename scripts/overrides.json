@@ -1,0 +1,9 @@
+{
+  "note": "Facts no feed provides. from/to are [lat, lon]; height is the display height of the deck in metres.",
+  "bridges": [
+    { "name": "Manhattan Bridge", "from": [40.69777, -73.9852], "to": [40.71488, -73.99486], "halfWidth": 110, "height": 28, "routes": ["B", "D", "N", "Q"] },
+    { "name": "Williamsburg Bridge", "from": [40.7164, -73.9815], "to": [40.7098, -73.9601], "halfWidth": 120, "height": 28, "routes": ["J", "M", "Z"] }
+  ],
+  "neverExpress": ["J", "Z"],
+  "crossings": []
+}

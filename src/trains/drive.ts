@@ -1,5 +1,5 @@
 import type { TrainState } from '../shared/types';
-import { pointAt, projectOnto, toLonLat, toXY, type Polyline, type TrackIndex } from './cars';
+import { pointAt, projectOnto, toXY, trackPoint, type Polyline, type TrackIndex, type TrackPoint } from './cars';
 
 /**
  * Drives each train along its route in the browser. The feed only says which stop is next and
@@ -66,17 +66,24 @@ export function plan(t: TrainState, tracks: TrackIndex, stops: StopIndex, prefer
       worst = Math.max(worst, d);
       sum += d;
     }
-    return { worst, sum };
+    // Each direction has its own shape and lane, so a shape running the wrong way ranks behind.
+    let forward = true;
+    if (points[1] && points[2]) forward = projectOnto(line, ...points[1]).s >= projectOnto(line, ...points[2]).s;
+    else {
+      const bearing = pointAt(line, projectOnto(line, here[0], here[1]).s).bearing;
+      forward = Math.abs(((t.bearing - bearing + 540) % 360) - 180) <= 90;
+    }
+    return { worst, sum, rank: (worst <= ON_LINE_M ? 0 : 2) + (forward ? 0 : 1) };
   };
   let line: Polyline | null = null;
   // Stay on the current shape while it still fits, so trains do not hop between parallel shapes.
-  if (preferred && score(preferred).worst <= ON_LINE_M) line = preferred;
+  if (preferred && score(preferred).rank === 0) line = preferred;
   else {
-    let best = Infinity;
+    let best = { rank: Infinity, sum: Infinity };
     for (const l of lines) {
-      const { sum } = score(l);
-      if (sum < best) {
-        best = sum;
+      const next = score(l);
+      if (next.rank < best.rank || (next.rank === best.rank && next.sum < best.sum)) {
+        best = next;
         line = l;
       }
     }
@@ -153,20 +160,18 @@ export function step(d: Driver, nowMs: number): void {
   d.s += d.dir * move;
 }
 
-export function pose(d: Driver): { position: [number, number]; bearing: number } {
-  const p = pointAt(d.line, d.s);
-  return { position: toLonLat(p.x, p.y), bearing: d.dir === 1 ? p.bearing : (p.bearing + 180) % 360 };
+export function pose(d: Driver, spacing = 0): TrackPoint {
+  return trackPoint(d.line, d.s, d.dir, spacing);
 }
 
 /** The track within `metres` either side of the train, for drawing its uncertainty. */
-export function stretch(d: Driver, metres: number): [number, number][] {
+export function stretch(d: Driver, metres: number, spacing = 0): [number, number, number][] {
   const total = d.line.cum[d.line.cum.length - 1];
   const from = Math.max(0, d.s - metres);
   const to = Math.min(total, d.s + metres);
-  const at = (s: number) => {
-    const p = pointAt(d.line, s);
-    return toLonLat(p.x, p.y);
-  };
-  const inner = d.line.xy.filter((_, i) => d.line.cum[i] > from && d.line.cum[i] < to).map(([x, y]) => toLonLat(x, y));
-  return [at(from), ...inner, at(to)];
+  const inner = d.line.cum.filter((c) => c > from && c < to);
+  return [from, ...inner, to].map((s) => {
+    const p = trackPoint(d.line, s, d.dir, spacing);
+    return [...p.position, p.z];
+  });
 }
