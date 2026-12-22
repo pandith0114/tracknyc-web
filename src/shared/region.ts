@@ -28,9 +28,15 @@ export const REGION_BOUNDS: [number, number, number, number] = [
   Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats),
 ];
 
-/** Camera limits: a little slack around the region so its edges can still be centred. */
+/**
+ * On phones the bottom sheet covers over half the map, so the camera has to sit well south of
+ * whatever it shows above the sheet. With less room than this, lines end up hidden behind it.
+ */
+const SOUTH_SLACK = 0.6;
+
+/** Camera limits: slack around the region so its edges can still be centred. */
 export const CAMERA_BOUNDS: [[number, number], [number, number]] = [
-  [REGION_BOUNDS[0] - 0.1, REGION_BOUNDS[1] - 0.1],
+  [REGION_BOUNDS[0] - 0.1, REGION_BOUNDS[1] - SOUTH_SLACK],
   [REGION_BOUNDS[2] + 0.1, REGION_BOUNDS[3] + 0.1],
 ];
 export const MIN_ZOOM = 8.5;

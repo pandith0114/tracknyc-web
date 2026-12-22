@@ -138,11 +138,6 @@ button.bullet[aria-pressed='true'] { outline: 2px solid var(--text); outline-off
   border-radius: var(--radius); font: inherit; font-weight: 600; cursor: pointer; }
 
 .filters { max-height: calc(100% - 80px); overflow: auto; }
-.accuracy { margin-top: 10px; font-size: 12px; max-width: 240px; }
-.accuracy summary { cursor: pointer; font-weight: 600; }
-.accuracy table { width: 100%; border-collapse: collapse; margin-top: 6px; }
-.accuracy th { text-align: left; color: var(--muted); font-weight: 400; }
-.accuracy .small { margin: 6px 0 0; }
 .accuracy-card { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; }
 
 .sound-toggle { display: flex !important; margin: 8px 0 0; font-size: 13px; }
@@ -183,7 +178,6 @@ button, label, summary, .clickable { touch-action: manipulation; -webkit-tap-hig
   .routes { gap: 8px; }
   .route-chip { min-width: 42px; height: 42px; padding: 0 12px; border-radius: 21px; font-size: 15px; }
   .focus-clear, .locate, .follow-btn { min-height: 44px; font-size: 15px; }
-  .accuracy summary { padding: 13px 0; font-size: 14px; }
   .panel .close { top: 0; right: 0; width: 48px; height: 48px; font-size: 28px; }
   .panel h2 { margin-right: 36px; }
   .route-filters { gap: 10px; }
@@ -221,7 +215,6 @@ button, label, summary, .clickable { touch-action: manipulation; -webkit-tap-hig
   .filters-body > * { flex: none; }
   .filters-body > .system, .filters-body > .system ~ :not(fieldset) { order: 2; }
   .filters-body > .system-subway.system { order: 1; }
-  .accuracy { max-width: none; }
 
   .panel { background: #000; }
   .map .maplibregl-ctrl-bottom-right { bottom: calc(66px + env(safe-area-inset-bottom)); right: env(safe-area-inset-right); }

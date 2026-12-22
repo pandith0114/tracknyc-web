@@ -24,7 +24,6 @@ import { pose as drivenPose, step, stretch, update, type Driver, type StopIndex 
 import { chase, FOLLOW_ENTER_MS, FOLLOW_EXIT_MS, FOLLOW_PITCH, FOLLOW_SIDE_OFFSET_DEG, FOLLOW_ZOOM } from './follow';
 import { TrainPanel } from './TrainPanel';
 import { rideAlong, unlockSound } from './sound';
-import { AccuracyPanel } from './AccuracyPanel';
 import { horizonNear, horizonsFor } from '../shared/accuracy';
 import { LinePanel } from './LinePanel';
 import { StationPanel } from './StationPanel';
@@ -613,7 +612,6 @@ export function TrainsPage() {
           />
           Train sounds
         </label>
-        <AccuracyPanel data={accuracy} routes={routes} />
       </Filters>
       <MapShell onReady={onReady} />
       {!selection && focusedRoute && staticReady && staticData.current && trackIndex.current && (
