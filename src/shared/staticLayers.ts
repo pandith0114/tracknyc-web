@@ -79,7 +79,7 @@ export function setStaticLayers(map: MlMap, lines: FeatureCollection, stations: 
       paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 13, 3.5, 16, 6],
         'circle-color': '#ffffff',
-        'circle-stroke-color': '#11161d',
+        'circle-stroke-color': '#000000',
         'circle-stroke-width': 1,
       },
     });
@@ -141,7 +141,7 @@ export function setTrackLook(map: MlMap, on3d: boolean, focus: Focus) {
     map.setLayoutProperty(STATION_LABELS, 'visibility', focus.size ? 'visible' : 'none');
     map.setFilter(STATION_LABELS, focus.size ? served : null);
     map.setPaintProperty(STATION_LABELS, 'text-color', on3d ? '#1b2129' : '#ffffff');
-    map.setPaintProperty(STATION_LABELS, 'text-halo-color', on3d ? '#ffffff' : '#0b0f14');
+    map.setPaintProperty(STATION_LABELS, 'text-halo-color', on3d ? '#ffffff' : '#0a0a0a');
   }
 }
 

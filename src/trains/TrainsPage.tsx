@@ -504,7 +504,7 @@ export function TrainsPage() {
     <div className="app">
       <header className="topbar">
         <h1>
-          Track<span>NYC</span>
+          TrackNYC
         </h1>
         <span className="count" data-testid="train-count">
           {focus.size ? `${focusedCount} of ${stream.trains.size}` : focusedCount} trains
